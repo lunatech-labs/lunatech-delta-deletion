@@ -22,18 +22,18 @@ class BenchmarkSuite extends munit.FunSuite {
     results.values.foreach { r =>
       assertEquals(r.batches.map(_.users), Seq(1, 5), r.design)
       r.batches.foreach(b => assert(b.rows > 0 && b.filesTouched > 0, s"${r.design}: nothing deleted"))
-      assertEquals(r.rowsLeftAfterDelete, 0L, r.design)
+      assertEquals(r.erasure.rowsLeft, 0L, r.design)
     }
   }
 
   test("time travel returns erased rows after DELETE, for every design") {
     results.values.foreach { r =>
-      assertEquals(Some(r.rowsRecoverableAfterDelete), r.batches.find(_.users == 5).map(_.rows), r.design)
+      assertEquals(Some(r.erasure.recoverableAfterDelete), r.batches.find(_.users == 5).map(_.rows), r.design)
     }
   }
 
   test("VACUUM removes erased rows, except with deletion vectors and no purge") {
-    val stillThere = results.values.filter(_.rowsRecoverableAfterVacuum > 0).map(_.design).toSet
+    val stillThere = results.values.filter(_.erasure.recoverableAfterVacuum > 0).map(_.design).toSet
     assertEquals(stillThere, Set("dv", "liquid-dv"))
   }
 

@@ -7,7 +7,7 @@ import java.nio.file.{Files, Path}
 object Report {
 
   def write(s: Settings, results: Seq[Result]): Unit = {
-    Files.createDirectories(s.resultsDir) // throws if it cannot create the folder
+    Files.createDirectories(s.resultsDir)
     writeFile(s.resultsDir.resolve("results.csv"), csv(results))
     writeFile(s.resultsDir.resolve("report.md"), markdown(s, results))
   }
@@ -17,23 +17,23 @@ object Report {
 
   /** One row per design and batch size. Design-level columns repeat on every row of that design. */
   def csv(results: Seq[Result]): String = {
-    val rows = for { r <- results; b <- r.batches } yield Seq[(String, Any)](
+    val rows = for { r <- results; b <- r.batches; e = r.erasure } yield Seq[(String, Any)](
       "design" -> r.design, "title" -> r.title, "tableFiles" -> r.tableFiles,
       "writeMs" -> r.writeMs, "maintenanceMs" -> r.maintenanceMs,
       "batchUsers" -> b.users, "batchRows" -> b.rows, "deleteMedianMs" -> b.medianMs,
       "deleteMinMs" -> b.minMs, "deleteMaxMs" -> b.maxMs, "filesTouched" -> b.filesTouched,
-      "bytesWritten" -> b.bytesWritten, "purgeMs" -> r.purgeMs, "vacuumMs" -> r.vacuumMs,
-      "diskBytesBefore" -> r.diskBytesBefore, "diskBytesAfterVacuum" -> r.diskBytesAfterVacuum,
-      "rowsLeftAfterDelete" -> r.rowsLeftAfterDelete, "rowsRecoverableAfterDelete" -> r.rowsRecoverableAfterDelete,
-      "rowsRecoverableAfterVacuum" -> r.rowsRecoverableAfterVacuum, "avgLookupMs" -> r.avgLookupMs,
-      "fullScanMs" -> r.fullScanMs
+      "bytesWritten" -> b.bytesWritten, "purgeMs" -> e.purgeMs, "vacuumMs" -> e.vacuumMs,
+      "diskBytesBefore" -> e.diskBytesBefore, "diskBytesAfterVacuum" -> e.diskBytesAfterVacuum,
+      "rowsLeftAfterDelete" -> e.rowsLeft, "rowsRecoverableAfterDelete" -> e.recoverableAfterDelete,
+      "rowsRecoverableAfterVacuum" -> e.recoverableAfterVacuum, "avgLookupMs" -> r.reads.avgLookupMs,
+      "fullScanMs" -> r.reads.fullScanMs
     )
     val header = rows.headOption.fold("")(_.map(_._1).mkString(","))
     (header +: rows.map(_.map(_._2).mkString(","))).mkString("", "\n", "\n")
   }
 
   def markdown(s: Settings, results: Seq[Result]): String = {
-    val failed = results.filter(_.rowsLeftAfterDelete > 0).map(_.title)
+    val failed = results.filter(_.erasure.rowsLeft > 0).map(_.title)
     // Joined lines, not stripMargin: the tables themselves start with '|'.
     Seq(
       s"# Delta deletion benchmark: `${s.scale}` scale",
@@ -66,7 +66,7 @@ object Report {
     ).mkString("\n")
   }
 
-  /** "2.5x": the plain table's value divided by this one. */
+  /** The plain table's value divided by this one, e.g. "2.5x". */
   private def vsPlain(results: Seq[Result], value: Long, of: Result => Long): String =
     results.find(_.design == "plain").map(of).filter(_ > 0)
       .fold("n/a")(p => f"${p.toDouble / math.max(value, 1)}%.1fx")
@@ -88,8 +88,9 @@ object Report {
     table(
       Seq("Design", "Purge", "Vacuum", "Disk freed", "Erased rows recoverable after VACUUM"),
       results.map { r =>
-        Seq(r.title, dash(r.purgeMs)(secs), secs(r.vacuumMs), mb(r.diskBytesFreed),
-          if (r.rowsRecoverableAfterVacuum > 0) s"yes (${r.rowsRecoverableAfterVacuum} rows)" else "no")
+        val e = r.erasure
+        Seq(r.title, secsOrDash(e.purgeMs), secs(e.vacuumMs), mb(e.diskBytesFreed),
+          if (e.recoverableAfterVacuum > 0) s"yes (${e.recoverableAfterVacuum} rows)" else "no")
       }
     )
 
@@ -97,8 +98,8 @@ object Report {
     table(
       Seq("Design", "Write", "Maintenance (OPTIMIZE)", "Point lookup", "Faster than plain", "Full scan"),
       results.map { r =>
-        Seq(r.title, secs(r.writeMs), dash(r.maintenanceMs)(secs), s"${r.avgLookupMs} ms",
-          vsPlain(results, r.avgLookupMs, _.avgLookupMs), s"${r.fullScanMs} ms")
+        Seq(r.title, secs(r.writeMs), secsOrDash(r.maintenanceMs), s"${r.reads.avgLookupMs} ms",
+          vsPlain(results, r.reads.avgLookupMs, _.reads.avgLookupMs), s"${r.reads.fullScanMs} ms")
       }
     )
 
@@ -108,5 +109,5 @@ object Report {
   private def users(n: Int): String = if (n == 1) "1 user" else s"$n users"
   private def secs(ms: Long): String = f"${ms / 1000.0}%.1f s"
   private def mb(bytes: Long): String = f"${bytes / 1024.0 / 1024.0}%.1f MB"
-  private def dash(ms: Long)(format: Long => String): String = if (ms == 0) "-" else format(ms)
+  private def secsOrDash(ms: Long): String = if (ms == 0) "-" else secs(ms)
 }

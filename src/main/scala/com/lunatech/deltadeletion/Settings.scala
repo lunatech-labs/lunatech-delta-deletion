@@ -39,7 +39,7 @@ final case class Settings(
 
 object Settings {
 
-  /** Shared with the generator: erased and looked-up ids must match the generated ones exactly. */
+  /** Shared with the generator, so erased ids match generated ids. */
   val UserIdFormat = "user-%07d"
 
   def userId(i: Int): String = UserIdFormat.format(i)

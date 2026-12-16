@@ -21,17 +21,17 @@ object Main {
     val spark = sparkSession(s)
     try {
       println(s"Generating ${s.rows} events for ${s.users} users")
-      val generateMs = Benchmark.timed(DataGenerator.writeBase(spark, s))
-      println(s"Base data written in $generateMs ms")
-      // Writes split files by row count only. Pick the row count that gives files of about fileKb.
-      val baseBytes = DeltaTable.forPath(spark, s.basePath).detail().select("sizeInBytes").head().getLong(0)
-      val rowsPerFile = math.max(1L, s.rows * s.fileKb * 1024 / baseBytes)
-      spark.conf.set("spark.sql.files.maxRecordsPerFile", rowsPerFile.toString)
+      val start = System.nanoTime()
+      DataGenerator.writeBase(spark, s)
+      println(s"Base data written in ${(System.nanoTime() - start) / 1000000L} ms")
+      spark.conf.set("spark.sql.files.maxRecordsPerFile", rowsPerFile(spark, s).toString)
 
       val results = Designs.all.filter(d => s.designs.contains(d.id)).map { design =>
         println(s"Running ${design.id}")
         val r = Benchmark.run(spark, s, design)
-        r.batches.foreach(b => println(s"  ${b.users} users: delete=${b.medianMs}ms files touched=${b.filesTouched}/${r.tableFiles}"))
+        r.batches.foreach { b =>
+          println(s"  ${b.users} users: ${b.medianMs} ms, ${b.filesTouched}/${r.tableFiles} files")
+        }
         r
       }
       Report.write(s, results)
@@ -40,22 +40,27 @@ object Main {
     } finally spark.stop()
   }
 
-  def sparkSession(s: Settings): SparkSession =
+  /** Writes split files by row count only: the row count that gives files of about `fileKb`. */
+  private def rowsPerFile(spark: SparkSession, s: Settings): Long = {
+    val baseBytes = DeltaTable.forPath(spark, s.basePath).detail().select("sizeInBytes").head().getLong(0)
+    math.max(1L, s.rows * s.fileKb * 1024 / baseBytes)
+  }
+
+  private def sparkSession(s: Settings): SparkSession =
     SparkSession
       .builder()
       .appName("delta-deletion")
       .master("local[*]")
-      // Local mode needs no network: bind to loopback so it works on any laptop or container.
+      // Loopback: local mode needs no network, and this works on any laptop or container.
       .config("spark.driver.host", "127.0.0.1")
       .config("spark.driver.bindAddress", "127.0.0.1")
       .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
       .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
       .config("spark.sql.shuffle.partitions", "16")
       .config("spark.ui.enabled", "false")
-      // OPTIMIZE targets 1 GB files by default, which turns a laptop-sized table into one file.
-      // Smaller files keep the file count of a large production table, see README.
+      // Default 1 GB files would make a laptop-sized table one file. See README, "Why the files are small".
       .config("spark.databricks.delta.optimize.maxFileSize", (s.fileKb * 1024).toString)
-      // Allows VACUUM RETAIN 0 HOURS. Throwaway data only: never disable this on a real table.
+      // Allows VACUUM RETAIN 0 HOURS. Never disable this on a real table.
       .config("spark.databricks.delta.retentionDurationCheck.enabled", "false")
       .getOrCreate()
 }
