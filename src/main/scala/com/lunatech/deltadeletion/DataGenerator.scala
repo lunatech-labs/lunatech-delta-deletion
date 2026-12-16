@@ -3,6 +3,8 @@ package com.lunatech.deltadeletion
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.{Column, DataFrame, SparkSession}
 
+import java.nio.file.Paths
+
 /** Generates the artificial dataset: activity events of a made-up app.
   *
   * Every user gets events on random days over one year. So the rows of one user are spread over
@@ -34,7 +36,7 @@ object DataGenerator {
     spark
       .range(0, s.rows, 1, partitions)
       .select(
-        format_string("user-%07d", (rand(seed) * s.users).cast("int")).as("userId"),
+        format_string(Settings.UserIdFormat, (rand(seed) * s.users).cast("int")).as("userId"),
         format_string("evt-%012d", col("id")).as("eventId"),
         timestamp_seconds(lit(startEpochSeconds) + (rand(seed + 1) * days * 86400).cast("long")).as("eventTime"),
         pick(eventTypes, 2).as("eventType"),
@@ -49,6 +51,9 @@ object DataGenerator {
       )
   }
 
-  def writeBase(spark: SparkSession, s: Settings): Unit =
-    generate(spark, s).write.format("delta").mode("overwrite").save(s.basePath)
+  /** Writes to an empty folder: an overwrite would keep old files on disk and skew the size estimate. */
+  def writeBase(spark: SparkSession, s: Settings): Unit = {
+    Benchmark.deleteDirectory(Paths.get(s.basePath))
+    generate(spark, s).write.format("delta").save(s.basePath)
+  }
 }

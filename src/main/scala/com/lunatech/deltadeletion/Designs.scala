@@ -22,16 +22,14 @@ object Designs {
 
   private val deletionVectors = Map("delta.enableDeletionVectors" -> "true")
 
-  private def plainWrite(base: DataFrame, path: String): Unit =
+  private def plainWrite(spark: SparkSession, base: DataFrame, path: String): Unit =
     base.write.format("delta").mode("overwrite").save(path)
 
-  /** Creates an empty table with properties and clustering first, then appends the data. */
-  private def createThenAppend(
+  /** Writer that creates an empty table with properties and clustering first, then appends the data. */
+  private def createThenAppend(properties: Map[String, String], clusterBy: Seq[String])(
       spark: SparkSession,
       base: DataFrame,
-      path: String,
-      properties: Map[String, String],
-      clusterBy: Seq[String]
+      path: String
   ): Unit = {
     val builder = properties.foldLeft(DeltaTable.create(spark).location(path).addColumns(base.schema)) {
       case (b, (k, v)) => b.property(k, v)
@@ -50,7 +48,7 @@ object Designs {
     spark.sql(s"REORG TABLE delta.`$path` APPLY (PURGE)")
 
   val all: Seq[Design] = Seq(
-    new Design("plain", "Plain table", (_, base, path) => plainWrite(base, path)),
+    new Design("plain", "Plain table", plainWrite),
     new Design(
       "partitioned",
       "Partitioned by date",
@@ -66,31 +64,33 @@ object Designs {
     new Design(
       "zorder",
       "Z-order by userId",
-      (_, base, path) => plainWrite(base, path),
+      plainWrite,
       maintain = Some(zOrderByUser)
     ),
     new Design(
       "dv",
       "Deletion vectors",
-      (spark, base, path) => createThenAppend(spark, base, path, deletionVectors, Nil)
+      createThenAppend(deletionVectors, Nil)
     ),
     new Design(
       "dv-purge",
       "Deletion vectors + REORG PURGE",
-      (spark, base, path) => createThenAppend(spark, base, path, deletionVectors, Nil),
+      createThenAppend(deletionVectors, Nil),
       purge = Some(purgeDeletionVectors)
     ),
     new Design(
       "liquid",
       "Liquid clustering by userId",
-      (spark, base, path) => createThenAppend(spark, base, path, Map.empty, Seq("userId")),
+      createThenAppend(Map.empty, Seq("userId")),
       maintain = Some(optimize)
     ),
     new Design(
       "liquid-dv",
       "Liquid clustering + deletion vectors",
-      (spark, base, path) => createThenAppend(spark, base, path, deletionVectors, Seq("userId")),
+      createThenAppend(deletionVectors, Seq("userId")),
       maintain = Some(optimize)
     )
   )
+
+  val ids: Seq[String] = all.map(_.id)
 }

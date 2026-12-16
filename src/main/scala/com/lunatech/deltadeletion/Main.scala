@@ -1,10 +1,11 @@
 package com.lunatech.deltadeletion
 
+import io.delta.tables.DeltaTable
 import org.apache.spark.sql.SparkSession
 
 /** Generates the data, runs every selected design, writes the report.
   *
-  * Usage: `sbt "run scale=small"`, or `scale=full designs=plain,dv usersToDelete=500`.
+  * Usage: `sbt "run scale=small"`, or `scale=full designs=plain,dv batches=1,10,1000`.
   */
 object Main {
 
@@ -22,11 +23,15 @@ object Main {
       println(s"Generating ${s.rows} events for ${s.users} users")
       val generateMs = Benchmark.timed(DataGenerator.writeBase(spark, s))
       println(s"Base data written in $generateMs ms")
+      // Writes split files by row count only. Pick the row count that gives files of about fileKb.
+      val baseBytes = DeltaTable.forPath(spark, s.basePath).detail().select("sizeInBytes").head().getLong(0)
+      val rowsPerFile = math.max(1L, s.rows * s.fileKb * 1024 / baseBytes)
+      spark.conf.set("spark.sql.files.maxRecordsPerFile", rowsPerFile.toString)
 
       val results = Designs.all.filter(d => s.designs.contains(d.id)).map { design =>
         println(s"Running ${design.id}")
         val r = Benchmark.run(spark, s, design)
-        println(s"  delete=${r.deleteMs}ms vacuum=${r.vacuumMs}ms freed=${r.diskBytesFreed}B lookup=${r.avgLookupMs}ms")
+        r.batches.foreach(b => println(s"  ${b.users} users: delete=${b.medianMs}ms files touched=${b.filesTouched}/${r.tableFiles}"))
         r
       }
       Report.write(s, results)
@@ -47,9 +52,9 @@ object Main {
       .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
       .config("spark.sql.shuffle.partitions", "16")
       .config("spark.ui.enabled", "false")
-      // OPTIMIZE targets 1 GB files by default, which turns a test-sized table into one file and
-      // hides any file skipping. Cap it so the table keeps many files, like a large production table.
-      .config("spark.databricks.delta.optimize.maxFileSize", (s.optimizeMaxFileMb * 1024 * 1024).toString)
+      // OPTIMIZE targets 1 GB files by default, which turns a laptop-sized table into one file.
+      // Smaller files keep the file count of a large production table, see README.
+      .config("spark.databricks.delta.optimize.maxFileSize", (s.fileKb * 1024).toString)
       // Allows VACUUM RETAIN 0 HOURS. Throwaway data only: never disable this on a real table.
       .config("spark.databricks.delta.retentionDurationCheck.enabled", "false")
       .getOrCreate()

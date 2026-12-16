@@ -8,22 +8,29 @@ import java.net.URI
 import java.nio.file.{Files, Path, Paths}
 import scala.jdk.StreamConverters._
 
+/** One batch size: `users` erased in one DELETE, repeated `runs` times. Durations in milliseconds. */
+final case class BatchResult(
+    users: Int,
+    rows: Long,
+    medianMs: Long,
+    minMs: Long,
+    maxMs: Long,
+    filesTouched: Long,
+    bytesWritten: Long
+)
+
 /** Measurements for one design. Durations in milliseconds, sizes in bytes on disk. */
 final case class Result(
     design: String,
     title: String,
+    tableFiles: Long,
     writeMs: Long,
     maintenanceMs: Long,
-    deleteMs: Long,
+    batches: Seq[BatchResult],
     purgeMs: Long,
     vacuumMs: Long,
-    filesBefore: Long,
-    filesAfterDelete: Long,
-    filesAfterVacuum: Long,
     diskBytesBefore: Long,
-    diskBytesAfterDelete: Long,
     diskBytesAfterVacuum: Long,
-    rowsDeleted: Long,
     rowsLeftAfterDelete: Long,
     rowsRecoverableAfterDelete: Long,
     rowsRecoverableAfterVacuum: Long,
@@ -34,7 +41,10 @@ final case class Result(
 }
 
 /** Runs the whole erasure scenario on one design:
-  * write, maintain, DELETE the erased users, optional purge, VACUUM, then read queries.
+  *   1. write the table, run its maintenance job
+  *   2. time a DELETE for every batch size, undoing each with RESTORE
+  *   3. erase the main batch for good: DELETE, optional purge, VACUUM, time travel check
+  *   4. run read queries on the result
   */
 object Benchmark {
 
@@ -47,56 +57,92 @@ object Benchmark {
     val maintenanceMs = design.maintain.map(job => timed(job(spark, path))).getOrElse(0L)
 
     val table = DeltaTable.forPath(spark, path)
-    val erased = col("userId").isin(s.deletedUserIds: _*)
-
-    // One DELETE is noisy. Trial runs: delete, then RESTORE the table to undo it.
-    val trialDeleteMs = (1 until s.runs).map { _ =>
-      val version = currentVersion(table)
-      val ms = timed(table.delete(erased))
-      table.restoreToVersion(version)
-      ms
-    }
-    // Clean state for the measured run: removes files of OPTIMIZE and of the trial deletes. Not timed.
+    // OPTIMIZE leaves the files it replaced on disk. Remove them so disk numbers start clean. Not timed.
     table.vacuum(0)
-    val versionBeforeDelete = currentVersion(table)
-    val filesBefore = fileCount(table)
-    val diskBefore = diskBytes(path)
-    val rowsDeleted = table.toDF.where(erased).count()
+    val tableFiles = fileCount(table)
+    val batches = s.batches.map(n => measureBatch(table, path, s.erasedUserIds(n), s.runs))
+    table.vacuum(0) // removes the files written by the undone deletes
 
-    val deleteMs = median(trialDeleteMs :+ timed(table.delete(erased)))
-    val filesAfterDelete = fileCount(table)
-    val diskAfterDelete = diskBytes(path)
-    val rowsLeft = table.toDF.where(erased).count()
-    val recoverableAfterDelete = rowsAtVersion(spark, path, versionBeforeDelete, erased)
-
-    val purgeMs = design.purge.map(job => timed(job(spark, path))).getOrElse(0L)
-    // RETAIN 0 HOURS: removes old files right away. Only safe on throwaway data, see README.
-    val vacuumMs = timed(table.vacuum(0))
-    val recoverableAfterVacuum = rowsAtVersion(spark, path, versionBeforeDelete, erased)
-
+    val erasure = eraseForGood(spark, table, path, design, s.erasedUserIds(s.mainBatch))
     val (avgLookupMs, fullScanMs) = readQueries(spark.read.format("delta").load(path), s.lookupUserIds)
 
     Result(
       design = design.id,
       title = design.title,
+      tableFiles = tableFiles,
       writeMs = writeMs,
       maintenanceMs = maintenanceMs,
-      deleteMs = deleteMs,
-      purgeMs = purgeMs,
-      vacuumMs = vacuumMs,
-      filesBefore = filesBefore,
-      filesAfterDelete = filesAfterDelete,
-      filesAfterVacuum = fileCount(table),
-      diskBytesBefore = diskBefore,
-      diskBytesAfterDelete = diskAfterDelete,
-      diskBytesAfterVacuum = diskBytes(path),
-      rowsDeleted = rowsDeleted,
-      rowsLeftAfterDelete = rowsLeft,
-      rowsRecoverableAfterDelete = recoverableAfterDelete,
-      rowsRecoverableAfterVacuum = recoverableAfterVacuum,
+      batches = batches,
+      purgeMs = erasure.purgeMs,
+      vacuumMs = erasure.vacuumMs,
+      diskBytesBefore = erasure.diskBytesBefore,
+      diskBytesAfterVacuum = erasure.diskBytesAfterVacuum,
+      rowsLeftAfterDelete = erasure.rowsLeft,
+      rowsRecoverableAfterDelete = erasure.recoverableAfterDelete,
+      rowsRecoverableAfterVacuum = erasure.recoverableAfterVacuum,
       avgLookupMs = avgLookupMs,
       fullScanMs = fullScanMs
     )
+  }
+
+  private final case class Erasure(
+      purgeMs: Long,
+      vacuumMs: Long,
+      diskBytesBefore: Long,
+      diskBytesAfterVacuum: Long,
+      rowsLeft: Long,
+      recoverableAfterDelete: Long,
+      recoverableAfterVacuum: Long
+  )
+
+  /** DELETE that is not undone, then purge and VACUUM, checking time travel after each step. */
+  private def eraseForGood(
+      spark: SparkSession,
+      table: DeltaTable,
+      path: String,
+      design: Design,
+      userIds: Seq[String]
+  ): Erasure = {
+    val erased = col("userId").isin(userIds: _*)
+    val versionBeforeDelete = currentVersion(table)
+    val diskBefore = diskBytes(path)
+    table.delete(erased)
+    val rowsLeft = table.toDF.where(erased).count()
+    val recoverableAfterDelete = rowsAtVersion(spark, path, versionBeforeDelete, erased)
+    val purgeMs = design.purge.map(job => timed(job(spark, path))).getOrElse(0L)
+    // RETAIN 0 HOURS: removes old files right away. Only safe on throwaway data, see README.
+    val vacuumMs = timed(table.vacuum(0))
+    val recoverableAfterVacuum = rowsAtVersion(spark, path, versionBeforeDelete, erased)
+    Erasure(purgeMs, vacuumMs, diskBefore, diskBytes(path), rowsLeft, recoverableAfterDelete, recoverableAfterVacuum)
+  }
+
+  /** Deletes the users `runs` times. After each run, RESTORE puts the table back as it was. */
+  private def measureBatch(table: DeltaTable, path: String, userIds: Seq[String], runs: Int): BatchResult = {
+    val erased = col("userId").isin(userIds: _*)
+    val rows = table.toDF.where(erased).count()
+    val version = currentVersion(table)
+    def deleteAndUndo(): Long = {
+      val ms = timed(table.delete(erased))
+      table.restoreToVersion(version)
+      ms
+    }
+    // First run also records what the DELETE touched; every run does the same work.
+    val diskBefore = diskBytes(path)
+    val firstMs = timed(table.delete(erased))
+    val touched = filesTouchedByLastCommit(table)
+    val written = diskBytes(path) - diskBefore
+    table.restoreToVersion(version)
+    val times = firstMs +: (2 to runs).map(_ => deleteAndUndo())
+    BatchResult(userIds.size, rows, median(times), times.min, times.max, touched, written)
+  }
+
+  /** Files the last commit rewrote, plus files that got a deletion vector instead. */
+  private def filesTouchedByLastCommit(table: DeltaTable): Long = {
+    val metrics = table.history(1).select("operationMetrics").head().getMap[String, String](0)
+    Seq("numRemovedFiles", "numDeletionVectorsAdded", "numDeletionVectorsUpdated")
+      .flatMap(metrics.get)
+      .map(_.toLong)
+      .sum
   }
 
   private def currentVersion(table: DeltaTable): Long =
@@ -143,7 +189,7 @@ object Benchmark {
     finally stream.close()
   }
 
-  private def deleteDirectory(dir: Path): Unit =
+  def deleteDirectory(dir: Path): Unit =
     if (Files.exists(dir)) {
       val stream = Files.walk(dir)
       try stream.toScala(Seq).sortBy(-_.getNameCount).foreach(Files.delete)

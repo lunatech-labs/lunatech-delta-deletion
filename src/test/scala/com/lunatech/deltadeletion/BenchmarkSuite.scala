@@ -12,21 +12,24 @@ class BenchmarkSuite extends munit.FunSuite {
 
   private lazy val results: Map[String, Result] = {
     val settings = Settings
-      .parse(Seq("scale=tiny", "rows=5000", "users=100", "runs=2", s"dataDir=$tmp/data", s"resultsDir=$tmp/results"))
+      .parse(Seq("scale=tiny", "rows=5000", "users=100", "runs=2", "batches=1,5", s"dataDir=$tmp/data", s"resultsDir=$tmp/results"))
       .fold(e => fail(e), identity)
     Main.run(settings).map(r => r.design -> r).toMap
   }
 
   test("every design runs and DELETE removes every erased row") {
-    assertEquals(results.keySet, Designs.all.map(_.id).toSet)
+    assertEquals(results.keySet, Designs.ids.toSet)
     results.values.foreach { r =>
-      assert(r.rowsDeleted > 0, s"${r.design}: nothing to delete, test data is wrong")
+      assertEquals(r.batches.map(_.users), Seq(1, 5), r.design)
+      r.batches.foreach(b => assert(b.rows > 0 && b.filesTouched > 0, s"${r.design}: nothing deleted"))
       assertEquals(r.rowsLeftAfterDelete, 0L, r.design)
     }
   }
 
   test("time travel returns erased rows after DELETE, for every design") {
-    results.values.foreach(r => assertEquals(r.rowsRecoverableAfterDelete, r.rowsDeleted, r.design))
+    results.values.foreach { r =>
+      assertEquals(Some(r.rowsRecoverableAfterDelete), r.batches.find(_.users == 5).map(_.rows), r.design)
+    }
   }
 
   test("VACUUM removes erased rows, except with deletion vectors and no purge") {
@@ -49,8 +52,9 @@ class BenchmarkSuite extends munit.FunSuite {
   test("lookups never hit an erased user, at every scale") {
     Seq("tiny", "small", "full").foreach { scale =>
       val s = Settings.parse(Seq(s"scale=$scale")).fold(e => fail(e), identity)
-      assertEquals(s.deletedUserIds.distinct.size, s.usersToDelete, scale)
-      assert(s.lookupUserIds.intersect(s.deletedUserIds).isEmpty, scale)
+      val erased = s.erasedUserIds(s.mainBatch)
+      assertEquals(erased.distinct.size, s.mainBatch, scale)
+      assert(s.lookupUserIds.intersect(erased).isEmpty, scale)
     }
   }
 }
