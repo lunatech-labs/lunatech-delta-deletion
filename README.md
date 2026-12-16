@@ -26,6 +26,11 @@ SCALE=full HEAP=8g docker compose up --build
 Full scale needs about 10 GB of memory for the container and 10 GB of disk.
 On Docker Desktop or a Podman machine, raise the VM memory first.
 
+While it runs, the Spark UI at <http://localhost:4040> shows every job, named by design and step
+(for example `zorder: delete 1 users`). The SQL tab shows the files each query read.
+The UI stops when the program ends. To keep it up afterwards, run `KEEP_UI=true docker compose up`
+and stop it with Ctrl+C.
+
 Pass any other setting as an argument:
 
 ```bash
@@ -134,6 +139,7 @@ Every setting is a `key=value` argument. `scale` picks the defaults above.
 | `designs` | all | Comma-separated design ids |
 | `seed` | 42 | Random seed of the generator |
 | `dataDir`, `resultsDir` | `data/<scale>`, `results/<scale>` | Output folders |
+| `keepUi` | `false` | `true` keeps the program and its Spark UI running after the report is written |
 
 ## Run without Docker
 

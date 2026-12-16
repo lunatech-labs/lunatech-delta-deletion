@@ -46,6 +46,7 @@ class BenchmarkSuite extends munit.FunSuite {
     assert(Settings.parse(Seq("rowz=1")).isLeft)
     assert(Settings.parse(Seq("designs=plain,nope")).isLeft)
     assert(Settings.parse(Seq("scale=huge")).isLeft)
+    assert(Settings.parse(Seq("keepUi=yes")).isLeft)
     assertEquals(Settings.parse(Seq("scale=full")).map(_.rows), Right(20000000L))
   }
 

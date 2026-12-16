@@ -14,7 +14,8 @@ final case class Settings(
     designs: Seq[String],
     seed: Long,
     dataDir: Path,
-    resultsDir: Path
+    resultsDir: Path,
+    keepUi: Boolean
 ) {
   def basePath: String = dataDir.resolve("base").toAbsolutePath.toString
   def tablePath(design: String): String = dataDir.resolve("tables").resolve(design).toAbsolutePath.toString
@@ -65,7 +66,8 @@ object Settings {
       designs = Designs.ids,
       seed = 42L,
       dataDir = Paths.get("data", scale),
-      resultsDir = Paths.get("results", scale)
+      resultsDir = Paths.get("results", scale),
+      keepUi = false
     )
 
   /** Parses `key=value` arguments. `scale` picks the preset, every other key overrides one field. */
@@ -97,10 +99,11 @@ object Settings {
         designs = opt("designs", p.designs)(list),
         seed = opt("seed", p.seed)(_.toLong),
         dataDir = opt("dataDir", p.dataDir)(Paths.get(_)),
-        resultsDir = opt("resultsDir", p.resultsDir)(Paths.get(_))
+        resultsDir = opt("resultsDir", p.resultsDir)(Paths.get(_)),
+        keepUi = opt("keepUi", p.keepUi)(_.toBoolean)
       )
       validate(s)
-    } catch { case e: NumberFormatException => Left(s"Not a number: ${e.getMessage}") }
+    } catch { case e: IllegalArgumentException => Left(s"Invalid value: ${e.getMessage}") }
 
   private def validate(s: Settings): Either[String, Settings] = {
     val unknownDesigns = s.designs.filterNot(Designs.ids.contains)

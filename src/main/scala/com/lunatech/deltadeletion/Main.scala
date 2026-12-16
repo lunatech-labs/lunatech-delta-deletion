@@ -20,6 +20,8 @@ object Main {
   def run(s: Settings): Seq[Result] = {
     val spark = sparkSession(s)
     try {
+      spark.sparkContext.uiWebUrl.foreach(url => println(s"Spark UI: $url"))
+      spark.sparkContext.setJobDescription("generate base data")
       println(s"Generating ${s.rows} events for ${s.users} users")
       val start = System.nanoTime()
       DataGenerator.writeBase(spark, s)
@@ -36,6 +38,10 @@ object Main {
       }
       Report.write(s, results)
       println(s"Report written to ${s.resultsDir.resolve("report.md")}")
+      if (s.keepUi) {
+        println("Done. The Spark UI stays up until you stop the program (Ctrl+C).")
+        Thread.currentThread().join()
+      }
       results
     } finally spark.stop()
   }
@@ -57,7 +63,6 @@ object Main {
       .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
       .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
       .config("spark.sql.shuffle.partitions", "16")
-      .config("spark.ui.enabled", "false")
       // Default 1 GB files would make a laptop-sized table one file. See README, "Why the files are small".
       .config("spark.databricks.delta.optimize.maxFileSize", (s.fileKb * 1024).toString)
       // Allows VACUUM RETAIN 0 HOURS. Never disable this on a real table.

@@ -56,18 +56,28 @@ object Benchmark {
   def run(spark: SparkSession, s: Settings, design: Design): Result = {
     val path = s.tablePath(design.id)
     deleteDirectory(Paths.get(path))
+    // Names the Spark jobs of each step in the Spark UI.
+    def step(name: String): Unit = spark.sparkContext.setJobDescription(s"${design.id}: $name")
 
+    step("write")
     val base = readDelta(spark, s.basePath)
     val writeMs = timed(design.write(spark, base, path))
+    step("maintenance")
     val maintenanceMs = timedJob(design.maintain, spark, path)
 
     val table = DeltaTable.forPath(spark, path)
     table.vacuum(0) // drops the files OPTIMIZE replaced, so disk numbers start clean
     val tableFiles = table.detail().select("numFiles").head().getLong(0)
-    val batches = s.batches.map(n => measureBatch(table, path, s.erasedUserIds(n), s.runs))
+    val batches = s.batches.map { n =>
+      step(s"delete $n users")
+      measureBatch(table, path, s.erasedUserIds(n), s.runs)
+    }
     table.vacuum(0) // drops the files of the undone deletes
 
+    step("erase for good")
     val erasure = eraseForGood(spark, table, path, design, s.erasedUserIds(s.mainBatch))
+    step("reads")
+    val reads = readQueries(readDelta(spark, path), s.lookupUserIds)
     Result(
       design = design.id,
       title = design.title,
@@ -76,7 +86,7 @@ object Benchmark {
       maintenanceMs = maintenanceMs,
       batches = batches,
       erasure = erasure,
-      reads = readQueries(readDelta(spark, path), s.lookupUserIds)
+      reads = reads
     )
   }
 
