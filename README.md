@@ -1,0 +1,151 @@
+# Deleting data from Delta Lake: which table design makes it fast?
+
+A user asks to be forgotten. Their events sit in a Delta table with millions of other rows,
+spread over a whole year of files. How long does the delete take, when is the data really
+gone, and what does each table design cost the rest of the time?
+
+This repository answers that with a benchmark you can run on a laptop.
+It uses Apache Spark and Delta Lake (open source), generated data, and Docker Compose.
+No cloud account is needed.
+
+## Quick start
+
+```bash
+docker compose up --build          # small scale, about 1 million rows, a few minutes
+cat results/small/report.md
+```
+
+Podman works the same way: `podman compose up --build`.
+
+Full scale (20 million rows, the numbers in [`results/full`](results/full)):
+
+```bash
+SCALE=full HEAP=8g docker compose up --build
+```
+
+Full scale needs about 10 GB of memory for the container and 10 GB of disk.
+On Docker Desktop or a Podman machine, raise the VM memory first.
+
+Pass any other setting as an argument:
+
+```bash
+docker compose run --rm benchmark scale=small designs=plain,dv usersToDelete=20
+```
+
+## What the benchmark does
+
+1. Generates the dataset once (see [The data](#the-data)).
+2. For every table design:
+   1. Writes the table from the same data. Runs the design's maintenance job, if it has one.
+   2. Deletes every row of the erased users with one `DELETE`. The erased users are spread
+      evenly over all user ids, like requests from random users. The `DELETE` runs `runs` times,
+      with a `RESTORE` in between, and the report shows the median.
+   3. Runs the purge job, if the design has one.
+   4. Runs `VACUUM`, which removes files no longer part of the table.
+   5. Checks through time travel whether an older table version still returns the erased rows.
+   6. Runs point lookups by `userId` and one aggregation over all rows.
+3. Writes `results/<scale>/results.csv` and `results/<scale>/report.md`.
+
+## The table designs
+
+| Design | What it changes | Why we test it |
+| --- | --- | --- |
+| `plain` | Nothing | Baseline |
+| `partitioned` | One folder per event date | Common advice for fast deletes |
+| `zorder` | `OPTIMIZE ZORDER BY (userId)` sorts rows so one user sits in few files | Delta reads and rewrites only those files |
+| `dv` | Deletion vectors: a delete marks rows in a small side file, no rewrite | Fastest possible delete |
+| `dv-purge` | Deletion vectors, then `REORG TABLE ... APPLY (PURGE)` | Removes the marked rows for real |
+| `liquid` | Liquid clustering by `userId` | The newer replacement for partitioning and Z-order |
+| `liquid-dv` | Liquid clustering and deletion vectors | The combination new managed tables often get by default |
+
+Partitioning by `userId` itself is not tested. With 200,000 users it creates 200,000 folders of
+about 100 rows each. Delta's guidance is to partition only on columns with few distinct values.
+
+## What is measured
+
+| Measure | Meaning |
+| --- | --- |
+| Write | Time to create the table from the generated data |
+| Maintenance | `OPTIMIZE` time. It must run again as new data arrives |
+| Delete | Time of the `DELETE` |
+| Purge | Time of `REORG ... APPLY (PURGE)` (`dv-purge` only) |
+| Vacuum | Time of `VACUUM` |
+| Disk freed | Data file bytes on disk before the delete minus after `VACUUM` |
+| Recoverable after VACUUM | Erased rows an older version still returns through time travel |
+| Point lookup | Average time to count the rows of one user |
+| Full scan | Time of a `GROUP BY` over all rows |
+
+## The data
+
+The data is artificial: activity events of a made-up app.
+
+| Column | Content |
+| --- | --- |
+| `userId` | `user-0000000` to `user-0199999`. The erasure key |
+| `eventId` | Unique id |
+| `eventTime` | Random second in 2025 |
+| `eventType`, `device`, `country` | Picked at random from short lists |
+| `attributes` | Array of 5 `(name, value)` structs, so the rows have a nested column like real payloads |
+
+The user of each event is picked independently of its time. So the events of one user are
+spread over the whole year and over almost every file. This is the hard case: data written
+day after day, then erased by user.
+
+The generator is deterministic: the same seed gives the same rows on every machine.
+
+| Scale | Rows | Users | Users erased | OPTIMIZE max file size |
+| --- | --- | --- | --- | --- |
+| `tiny` | 20,000 | 200 | 1 | 1 MB |
+| `small` | 1,000,000 | 10,000 | 50 | 4 MB |
+| `full` | 20,000,000 | 200,000 | 1,000 | 64 MB |
+
+`OPTIMIZE` targets 1 GB files by default. That turns these test tables into one or two files,
+and with one file there is nothing to skip. The cap keeps the file count close to what a large
+production table has.
+
+## Settings
+
+Every setting is a `key=value` argument. `scale` picks the defaults above.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `scale` | `small` | `tiny`, `small` or `full` |
+| `rows`, `users`, `usersToDelete` | from scale | Data size |
+| `lookups` | 20 | Point lookups to average |
+| `runs` | 3 | `DELETE` repetitions. The report shows the median |
+| `optimizeMaxFileMb` | from scale | Target file size of `OPTIMIZE` |
+| `designs` | all | Comma-separated design ids |
+| `seed` | 42 | Random seed of the generator |
+| `dataDir`, `resultsDir` | `data/<scale>`, `results/<scale>` | Output folders |
+
+## Run without Docker
+
+Needs JDK 17 or 21 and sbt.
+
+```bash
+sbt "run scale=small"
+sbt test    # runs the whole pipeline on a tiny table and checks the results
+```
+
+## Safety note
+
+The benchmark runs `VACUUM ... RETAIN 0 HOURS` and disables
+`spark.databricks.delta.retentionDurationCheck.enabled` to do so. This is safe only on
+throwaway data. On a real table it breaks running queries and time travel. The default
+retention of 7 days exists for that reason.
+
+## Not tested
+
+- Cloud object storage. Everything runs on local disk.
+- Concurrent writes during the delete.
+- Many small deletes over time instead of one batch.
+- Managed platforms (for example Databricks). Some of them add features, such as predictive
+  optimization, that this benchmark does not cover.
+
+## Versions
+
+Spark 4.3.0, Delta Lake 4.5.0, Scala 2.13, Java 21.
+
+## License
+
+Apache License 2.0.
