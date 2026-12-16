@@ -1,0 +1,8 @@
+design,title,writeMs,maintenanceMs,deleteMs,purgeMs,vacuumMs,filesBefore,filesAfterDelete,filesAfterVacuum,diskBytesBefore,diskBytesAfterDelete,diskBytesAfterVacuum,rowsDeleted,rowsLeftAfterDelete,rowsRecoverableAfterDelete,rowsRecoverableAfterVacuum,avgLookupMs,fullScanMs
+plain,Plain table,9848,0,10969,0,5790,16,16,16,695797143,1386512282,690715139,99623,0,99623,0,177,213
+partitioned,Partitioned by date,37852,0,33718,0,9011,5856,5578,5578,999017874,1992083511,993129856,99623,0,99623,0,714,807
+zorder,Z-order by userId,10098,17555,11358,0,5876,10,10,10,608284507,1213606344,605321837,99623,0,99623,0,147,266
+dv,Deletion vectors,10184,0,1770,0,6014,16,16,16,695797143,696001054,696001054,99623,0,99623,99623,415,483
+dv-purge,Deletion vectors + REORG PURGE,10984,0,1705,10735,5608,16,16,16,695797143,696001054,690715139,99623,0,99623,0,261,305
+liquid,Liquid clustering by userId,9797,17155,11283,0,5758,10,10,10,608269967,1213573734,605303767,99623,0,99623,0,131,261
+liquid-dv,Liquid clustering + deletion vectors,10426,17273,1406,0,5394,10,10,10,608290071,608493706,608493706,99623,0,99623,99623,336,513
