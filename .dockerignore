@@ -1,0 +1,11 @@
+target
+project/target
+project/project
+data
+results
+tasks
+.git
+.bsp
+.idea
+.metals
+.bloop

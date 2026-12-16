@@ -1,0 +1,10 @@
+services:
+  benchmark:
+    build: .
+    # Extra arguments: docker compose run --rm benchmark scale=full designs=plain,dv
+    command: ["scale=${SCALE:-small}"]
+    environment:
+      JAVA_OPTS: "-Xmx${HEAP:-2g}"
+    volumes:
+      - ./data:/work/data
+      - ./results:/work/results
