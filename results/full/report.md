@@ -1,6 +1,7 @@
 # Delta deletion benchmark: `full` scale
 
 20000000 events, 200000 users, files of about 4096 KB. Each DELETE ran 3 times. Seed 42.
+Machine: 6 CPU cores, 8.6 GB Java heap, Linux aarch64 (in a container), Java 21.0.13, Spark 4.3.0.
 Every design returned 0 erased rows after DELETE.
 
 ## Deleting users

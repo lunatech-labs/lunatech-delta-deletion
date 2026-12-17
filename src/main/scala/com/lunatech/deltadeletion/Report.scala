@@ -1,7 +1,7 @@
 package com.lunatech.deltadeletion
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, Path, Paths}
 
 /** Writes `results.csv` (raw numbers) and `report.md` (comparison tables) into the results directory. */
 object Report {
@@ -32,6 +32,16 @@ object Report {
     (header +: rows.map(_.map(_._2).mkString(","))).mkString("", "\n", "\n")
   }
 
+  /** Times depend on the machine: cores set Spark's parallelism, and so the file counts too. */
+  private def machine: String = {
+    val gb = Runtime.getRuntime.maxMemory / 1e9
+    val container =
+      if (Seq("/.dockerenv", "/run/.containerenv").exists(f => Files.exists(Paths.get(f)))) " (in a container)" else ""
+    f"Machine: ${Runtime.getRuntime.availableProcessors} CPU cores, $gb%.1f GB Java heap, " +
+      s"${sys.props("os.name")} ${sys.props("os.arch")}$container, Java ${sys.props("java.version")}, " +
+      s"Spark ${org.apache.spark.SPARK_VERSION}."
+  }
+
   def markdown(s: Settings, results: Seq[Result]): String = {
     val failed = results.filter(_.erasure.rowsLeft > 0).map(_.title)
     // Joined lines, not stripMargin: the tables themselves start with '|'.
@@ -40,6 +50,7 @@ object Report {
       "",
       s"${s.rows} events, ${s.users} users, files of about ${s.fileKb} KB. " +
         s"Each DELETE ran ${s.runs} times. Seed ${s.seed}.",
+      machine,
       if (failed.isEmpty) "Every design returned 0 erased rows after DELETE."
       else s"WARNING: erased rows still visible after DELETE in: ${failed.mkString(", ")}",
       "",
