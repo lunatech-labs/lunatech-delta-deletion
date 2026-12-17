@@ -25,6 +25,15 @@ object Designs {
   private def plainWrite(spark: SparkSession, base: DataFrame, path: String): Unit =
     base.write.format("delta").mode("overwrite").save(path)
 
+  private def partitionedWrite(spark: SparkSession, base: DataFrame, path: String): Unit =
+    base
+      .withColumn("eventDate", to_date(col("eventTime")))
+      .write
+      .format("delta")
+      .partitionBy("eventDate")
+      .mode("overwrite")
+      .save(path)
+
   /** Writer that creates an empty table with properties and clustering first, then appends the data. */
   private def createThenAppend(properties: Map[String, String], clusterBy: Seq[String])(
       spark: SparkSession,
@@ -49,29 +58,9 @@ object Designs {
 
   val all: Seq[Design] = Seq(
     new Design("plain", "Plain table", plainWrite),
-    new Design(
-      "partitioned",
-      "Partitioned by date",
-      (_, base, path) =>
-        base
-          .withColumn("eventDate", to_date(col("eventTime")))
-          .write
-          .format("delta")
-          .partitionBy("eventDate")
-          .mode("overwrite")
-          .save(path)
-    ),
-    new Design(
-      "zorder",
-      "Z-order by userId",
-      plainWrite,
-      maintain = Some(zOrderByUser)
-    ),
-    new Design(
-      "dv",
-      "Deletion vectors",
-      createThenAppend(deletionVectors, Nil)
-    ),
+    new Design("partitioned", "Partitioned by date", partitionedWrite),
+    new Design("zorder", "Z-order by userId", plainWrite, maintain = Some(zOrderByUser)),
+    new Design("dv", "Deletion vectors", createThenAppend(deletionVectors, Nil)),
     new Design(
       "dv-purge",
       "Deletion vectors + REORG PURGE",

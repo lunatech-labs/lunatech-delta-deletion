@@ -90,7 +90,8 @@ object Benchmark {
     )
   }
 
-  private def timed(action: => Unit): Long = {
+  /** Wall-clock milliseconds of `action`. */
+  def timed(action: => Unit): Long = {
     val start = System.nanoTime()
     action
     (System.nanoTime() - start) / 1000000L

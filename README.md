@@ -49,11 +49,11 @@ docker compose run --rm benchmark scale=small designs=plain,dv batches=1,10,50
    4. Runs `VACUUM`, which removes files no longer part of the table.
    5. Checks through time travel whether an older table version still returns the erased rows.
    6. Runs point lookups by `userId` and one aggregation over all rows.
+3. Writes `results/<scale>/results.csv` and `results/<scale>/report.md`.
 
 The erased users are spread evenly over all user ids, like requests from random users.
 Consecutive ids would favour the clustered designs, because clustering stores consecutive ids
 in the same file.
-3. Writes `results/<scale>/results.csv` and `results/<scale>/report.md`.
 
 ## The table designs
 

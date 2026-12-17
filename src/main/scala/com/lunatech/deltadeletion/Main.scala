@@ -23,9 +23,8 @@ object Main {
       spark.sparkContext.uiWebUrl.foreach(url => println(s"Spark UI: $url"))
       spark.sparkContext.setJobDescription("generate base data")
       println(s"Generating ${s.rows} events for ${s.users} users")
-      val start = System.nanoTime()
-      DataGenerator.writeBase(spark, s)
-      println(s"Base data written in ${(System.nanoTime() - start) / 1000000L} ms")
+      val baseMs = Benchmark.timed(DataGenerator.writeBase(spark, s))
+      println(s"Base data written in $baseMs ms")
       spark.conf.set("spark.sql.files.maxRecordsPerFile", rowsPerFile(spark, s).toString)
 
       val results = Designs.all.filter(d => s.designs.contains(d.id)).map { design =>
